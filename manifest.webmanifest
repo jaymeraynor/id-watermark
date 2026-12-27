@@ -1,0 +1,16 @@
+{
+  "name": "證件安心印",
+  "short_name": "證件安心印",
+  "description": "寄證件影本前，一鍵加上用途與日期浮水印。照片只在手機本機處理，不會上傳。",
+  "lang": "zh-Hant-TW",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f3f5f9",
+  "theme_color": "#1d4ed8",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }
+  ]
+}
