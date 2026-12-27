@@ -1,4 +1,4 @@
-const CACHE = 'id-watermark-v1';
+const CACHE = 'id-watermark-v2';
 const ASSETS = [
   './',
   './index.html',

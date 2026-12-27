@@ -14,14 +14,16 @@
     wmPreview: $('wm-preview'),
     dateOn: $('date-on'), dateOpts: $('date-opts'), dateVal: $('date-val'),
     opacity: $('opacity'), size: $('size'), density: $('density'), angle: $('angle'),
-    btnMask: $('btn-mask'), btnUndo: $('btn-undo'), empty: $('empty'), previews: $('previews'),
+    btnMask: $('btn-mask'), avoidOn: $('avoid-on'), btnKeep: $('btn-keep'), btnUndo: $('btn-undo'), empty: $('empty'), previews: $('previews'),
     modeWrap: $('mode-wrap'), btnExport: $('btn-export'), status: $('status'),
   };
 
   const state = {
-    items: [],            // { img, w, h, url, masks: [{x,y,w,h}] } (masks normalized 0..1)
+    items: [],            // { img, w, h, url, masks: [{x,y,w,h}], keep: {x,y,w,h} } (masks normalized 0..1)
     preset: PRESETS[0],
     masking: false,
+    avoid: true,
+    editingKeep: false,
     undoStack: [],        // item references, most recent last
     drag: null,           // { item, x0, y0, x1, y1 }
   };
@@ -63,9 +65,22 @@
   }
 
   /* ---------- rendering ---------- */
-  function drawWatermark(ctx, w, h, o) {
+  function defaultKeep(w, h) {
+    return w > h
+      ? { x: 0.62, y: 0.12, w: 0.33, h: 0.76 }
+      : { x: 0.25, y: 0.05, w: 0.5, h: 0.4 };
+  }
+
+  function drawWatermark(ctx, w, h, o, keep) {
     const fontPx = Math.max(10, (w * o.size) / 100);
     ctx.save();
+    if (keep) {
+      // 以 evenodd 裁切：整張圖扣掉保留區，保留區內不畫浮水印
+      ctx.beginPath();
+      ctx.rect(0, 0, w, h);
+      ctx.rect(keep.x * w, keep.y * h, keep.w * w, keep.h * h);
+      ctx.clip('evenodd');
+    }
     ctx.font = `700 ${fontPx}px -apple-system, "PingFang TC", "Noto Sans TC", "Microsoft JhengHei", sans-serif`;
     ctx.textBaseline = 'middle';
     ctx.fillStyle = o.color;
@@ -86,17 +101,29 @@
     ctx.restore();
   }
 
-  function renderItem(item, targetW, o, dragRect) {
+  function renderItem(item, targetW, o, dragRect, guide) {
     const cw = Math.max(1, Math.round(targetW));
     const ch = Math.max(1, Math.round((targetW * item.h) / item.w));
     const c = document.createElement('canvas');
     c.width = cw; c.height = ch;
     const ctx = c.getContext('2d');
     ctx.drawImage(item.img, 0, 0, cw, ch);
-    drawWatermark(ctx, cw, ch, o);
+    const keep = state.avoid ? (guide && guide.keep) || item.keep : null;
+    drawWatermark(ctx, cw, ch, o, keep);
+    if (keep && guide) {
+      ctx.save();
+      ctx.setLineDash([Math.max(6, cw / 60), Math.max(4, cw / 90)]);
+      ctx.lineWidth = Math.max(2, cw / 300);
+      ctx.strokeStyle = 'rgba(255,255,255,.9)';
+      ctx.strokeRect(keep.x * cw, keep.y * ch, keep.w * cw, keep.h * ch);
+      ctx.lineDashOffset = ctx.getLineDash()[0];
+      ctx.strokeStyle = 'rgba(29,78,216,.8)';
+      ctx.strokeRect(keep.x * cw, keep.y * ch, keep.w * cw, keep.h * ch);
+      ctx.restore();
+    }
     ctx.fillStyle = '#000';
     for (const m of item.masks) ctx.fillRect(m.x * cw, m.y * ch, m.w * cw, m.h * ch);
-    if (dragRect) {
+    if (dragRect && !(guide && guide.keep)) {
       ctx.fillStyle = 'rgba(0,0,0,.6)';
       ctx.fillRect(dragRect.x * cw, dragRect.y * ch, dragRect.w * cw, dragRect.h * ch);
     }
@@ -120,14 +147,18 @@
     els.modeWrap.hidden = state.items.length < 2;
     els.empty.hidden = state.items.length > 0;
     els.btnExport.disabled = state.items.length === 0;
+    els.btnKeep.disabled = !state.avoid;
     els.btnUndo.disabled = state.undoStack.length === 0;
 
     const o = currentOpts();
     const canvases = els.previews.querySelectorAll('canvas');
     state.items.forEach((item, i) => {
       const scale = Math.min(1, PREVIEW_LONG_EDGE / Math.max(item.w, item.h));
+      const dragging = state.drag && state.drag.item === item;
+      const r = dragging ? normRect(state.drag) : null;
       const src = renderItem(item, item.w * scale, o,
-        state.drag && state.drag.item === item ? normRect(state.drag) : null);
+        r && state.drag.kind === 'mask' ? r : null,
+        { keep: r && state.drag.kind === 'keep' ? r : null });
       const cv = canvases[i];
       cv.width = src.width; cv.height = src.height;
       cv.getContext('2d').drawImage(src, 0, 0);
@@ -158,7 +189,7 @@
       try {
         const r = await loadImage(f);
         if (!r.w || !r.h) throw new Error('size');
-        state.items.push({ ...r, masks: [] });
+        state.items.push({ ...r, masks: [], keep: defaultKeep(r.w, r.h) });
       } catch (e) { failed++; }
     }
     const msgs = [];
@@ -207,11 +238,11 @@
       };
     };
     cv.addEventListener('pointerdown', (e) => {
-      if (!state.masking) return;
+      if (!state.masking && !state.editingKeep) return;
       e.preventDefault();
       cv.setPointerCapture(e.pointerId);
       const p = pos(e);
-      state.drag = { item, x0: p.x, y0: p.y, x1: p.x, y1: p.y };
+      state.drag = { kind: state.editingKeep ? 'keep' : 'mask', item, x0: p.x, y0: p.y, x1: p.x, y1: p.y };
     });
     cv.addEventListener('pointermove', (e) => {
       if (!state.drag || state.drag.item !== item) return;
@@ -224,19 +255,33 @@
       const p = pos(e);
       state.drag.x1 = p.x; state.drag.y1 = p.y;
       const r = normRect(state.drag);
+      state.drag0Kind = state.drag.kind;
       state.drag = null;
-      if (r.w > 0.01 && r.h > 0.01) { item.masks.push(r); state.undoStack.push(item); }
+      if (r.w > 0.01 && r.h > 0.01) {
+        if (state.drag0Kind === 'keep') item.keep = r;
+        else { item.masks.push(r); state.undoStack.push(item); }
+      }
       schedule();
     };
     cv.addEventListener('pointerup', end);
     cv.addEventListener('pointercancel', () => { state.drag = null; schedule(); });
   }
 
-  els.btnMask.addEventListener('click', () => {
-    state.masking = !state.masking;
+  function setModes(masking, editingKeep) {
+    state.masking = masking;
+    state.editingKeep = editingKeep && state.avoid;
     els.btnMask.setAttribute('aria-pressed', String(state.masking));
     els.btnMask.textContent = `🟦 遮蔽模式：${state.masking ? '開' : '關'}`;
-    document.body.classList.toggle('masking', state.masking);
+    els.btnKeep.setAttribute('aria-pressed', String(state.editingKeep));
+    els.btnKeep.textContent = `🟩 調整保留區：${state.editingKeep ? '開' : '關'}`;
+    document.body.classList.toggle('masking', state.masking || state.editingKeep);
+  }
+  els.btnMask.addEventListener('click', () => setModes(!state.masking, false));
+  els.btnKeep.addEventListener('click', () => setModes(false, !state.editingKeep));
+  els.avoidOn.addEventListener('change', () => {
+    state.avoid = els.avoidOn.checked;
+    if (!state.avoid) setModes(state.masking, false);
+    schedule();
   });
   els.btnUndo.addEventListener('click', () => {
     const it = state.undoStack.pop();
@@ -257,7 +302,7 @@
     if (items.length === 1 || mode === 'separate') {
       return items.map((it) => {
         const s = Math.min(1, MAX_LONG_EDGE / Math.max(it.w, it.h));
-        return renderItem(it, it.w * s, o);
+        return renderItem(it, it.w * s, o, null, null);
       });
     }
     // combine: stack vertically at a common width

@@ -77,7 +77,10 @@
   <section class="card" aria-labelledby="s4">
     <h2 id="s4">④ 預覽與遮蔽</h2>
     <p class="hint">需要遮住條碼或部分號碼？按「遮蔽模式」後，用手指在照片上拖出矩形。</p>
+    <label class="switch"><input id="avoid-on" type="checkbox" checked><span>避開大頭照（保留區內不加浮水印）</span></label>
+    <p class="hint">淡色虛線框為保留區，只在預覽顯示，輸出圖不會有框。按「調整保留區」後在照片上拖曳即可重畫。</p>
     <div class="row">
+      <button id="btn-keep" class="btn" type="button" aria-pressed="false">🟩 調整保留區：關</button>
       <button id="btn-mask" class="btn" type="button" aria-pressed="false">🟦 遮蔽模式：關</button>
       <button id="btn-undo" class="btn" type="button" disabled>↩︎ 復原</button>
     </div>
