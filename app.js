@@ -25,6 +25,8 @@
     avoid: true,
     editingKeep: false,
     undoStack: [],        // item references, most recent last
+    exporting: false,     // 輸出進行中
+    pending: 0,           // 尚未處理完的 addFiles 批次數
     drag: null,           // { item, x0, y0, x1, y1 }
   };
 
@@ -130,6 +132,14 @@
     return c;
   }
 
+  // 單一忙碌狀態：輸出中（exporting）或仍有選圖批次未處理完（pending）
+  const isBusy = () => state.exporting || state.pending > 0;
+  // 匯出按鈕 disabled 只由此函式依狀態算出（冪等），其他地方不得直接設定
+  function updateBusy() {
+    els.btnExport.disabled = isBusy() || state.items.length === 0;
+    els.btnExport.setAttribute('aria-busy', String(isBusy()));
+  }
+
   let rafId = 0;
   function schedule() {
     if (rafId) return;
@@ -146,7 +156,7 @@
     els.customWrap.hidden = state.preset !== '自訂';
     els.modeWrap.hidden = state.items.length < 2;
     els.empty.hidden = state.items.length > 0;
-    els.btnExport.disabled = state.items.length === 0;
+    updateBusy();
     els.btnKeep.disabled = !state.avoid;
     els.btnUndo.disabled = state.undoStack.length === 0;
 
@@ -160,6 +170,7 @@
         r && state.drag.kind === 'mask' ? r : null,
         { keep: r && state.drag.kind === 'keep' ? r : null });
       const cv = canvases[i];
+      if (!cv) return; // 預覽尚未重建時略過，避免報錯
       cv.width = src.width; cv.height = src.height;
       cv.getContext('2d').drawImage(src, 0, 0);
     });
@@ -199,31 +210,35 @@
   function addFiles(fileList) {
     const files = Array.from(fileList || []); // 入列前複製，input.value 清空後仍有效
     if (!files.length) return addQueue;
+    state.pending++; // 入列即計數，處理完（無論成敗）才遞減
+    updateBusy();
     const run = () => processFiles(files).catch((e) => {
       console.error(e);
       setStatus('加入照片時發生錯誤，請再試一次', true);
-    });
+    }).finally(() => { state.pending--; updateBusy(); });
     addQueue = addQueue.then(run, run);
     return addQueue;
   }
 
   async function processFiles(files) {
     let failed = 0, skipped = 0, dup = 0;
+    const staged = []; // 暫存本批結果，整批完成後一次提交（避免預覽與狀態不同步）
     for (const f of files) {
-      if (state.items.length >= MAX_IMAGES) { skipped++; continue; }
+      if (state.items.length + staged.length >= MAX_IMAGES) { skipped++; continue; }
       let r = null;
       try {
         const fp = await fingerprint(f);
-        if (state.items.some((it) => it.fp === fp)) { dup++; continue; }
+        if (state.items.some((it) => it.fp === fp) || staged.some((it) => it.fp === fp)) { dup++; continue; }
         r = await loadImage(f);
         if (!r.w || !r.h) throw new Error('size');
         // 成功加入才記錄指紋（存於 item.fp，removeItem 時隨項目一併解除）
-        state.items.push({ ...r, fp, masks: [], keep: defaultKeep(r.w, r.h) });
+        staged.push({ ...r, fp, masks: [], keep: defaultKeep(r.w, r.h) });
       } catch (e) {
         if (r && r.url) URL.revokeObjectURL(r.url);
         failed++;
       }
     }
+    state.items.push(...staged);
     const msgs = [];
     if (failed) msgs.push(`${failed} 張照片無法讀取（可能是不支援的格式）`);
     if (dup) msgs.push(`已略過重複照片 ${dup} 張`);
@@ -331,7 +346,7 @@
   async function buildOutputs() {
     const o = currentOpts();
     const mode = document.querySelector('input[name=outmode]:checked').value;
-    const items = state.items;
+    const items = state.items.slice();
     if (items.length === 1 || mode === 'separate') {
       return items.map((it) => {
         const s = Math.min(1, MAX_LONG_EDGE / Math.max(it.w, it.h));
@@ -352,21 +367,24 @@
     return [out];
   }
 
+  // 回傳的 Promise 在所有下載都已觸發（click 完成）後才 resolve
   function download(files) {
-    files.forEach((f, i) => {
+    return Promise.all(files.map((f, i) => new Promise((resolve) => {
       setTimeout(() => {
         const url = URL.createObjectURL(f);
         const a = document.createElement('a');
         a.href = url; a.download = f.name;
         document.body.append(a); a.click(); a.remove();
         setTimeout(() => URL.revokeObjectURL(url), 10000);
+        resolve();
       }, i * 300);
-    });
+    })));
   }
 
   els.btnExport.addEventListener('click', async () => {
-    if (!state.items.length) return;
-    els.btnExport.disabled = true;
+    if (!state.items.length || isBusy()) return; // 防重入：輸出中或選圖未完成不處理
+    state.exporting = true;
+    updateBusy();
     setStatus('處理中…');
     try {
       const canvases = await buildOutputs();
@@ -386,12 +404,13 @@
           // fall through to download
         }
       }
-      download(files);
-      setStatus(`已下載 ${files.length} 張圖片，請到「下載」或「照片」中查看。`);
+      await download(files);
+      setStatus(`已發起下載 ${files.length} 張圖片，請到「下載」或「照片」中查看。`);
     } catch (e) {
       setStatus('輸出失敗，照片可能過大，請改用較小的照片再試。', true);
     } finally {
-      els.btnExport.disabled = state.items.length === 0;
+      state.exporting = false;
+      updateBusy();
     }
   });
 

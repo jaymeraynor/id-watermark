@@ -1,4 +1,4 @@
-const CACHE = 'id-watermark-v3';
+const CACHE = 'id-watermark-v4';
 const PREFIX = 'id-watermark-';
 const ASSETS = [
   './',
