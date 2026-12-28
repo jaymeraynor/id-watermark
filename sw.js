@@ -30,11 +30,12 @@ self.addEventListener('activate', (e) => {
   );
 });
 
-async function networkFirst(req) {
+async function networkFirst(e) {
+  const req = e.request;
   const cache = await caches.open(CACHE);
   try {
     const res = await fetch(req);
-    if (res && res.ok) cache.put(req, res.clone()).catch(() => {});
+    if (res && res.ok) e.waitUntil(cache.put(req, res.clone()).catch(() => {}));
     return res;
   } catch (err) {
     const hit = (await cache.match(req, { ignoreSearch: true })) || (await cache.match('./index.html'));
@@ -48,7 +49,7 @@ async function staleWhileRevalidate(e) {
   const hit = await cache.match(e.request, { ignoreSearch: true });
   const update = fetch(e.request)
     .then((res) => {
-      if (res && res.ok) cache.put(e.request, res.clone()).catch(() => {});
+      if (res && res.ok) return cache.put(e.request, res.clone()).catch(() => {}).then(() => res);
       return res;
     })
     .catch(() => null);
@@ -62,6 +63,6 @@ self.addEventListener('fetch', (e) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
-  if (req.mode === 'navigate') e.respondWith(networkFirst(req));
+  if (req.mode === 'navigate') e.respondWith(networkFirst(e));
   else e.respondWith(staleWhileRevalidate(e));
 });

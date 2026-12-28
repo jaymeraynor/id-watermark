@@ -180,17 +180,18 @@
     });
   }
 
-  /* 內容指紋：優先 SHA-256；crypto.subtle 不可用時退回 name+size+lastModified+前 64KB 簡易雜湊 */
+  /* 內容指紋：優先 SHA-256；crypto.subtle 不可用時退回全檔 FNV-1a 雜湊（含長度，不含檔名） */
   async function fingerprint(file) {
     if (globalThis.crypto && crypto.subtle && crypto.subtle.digest) {
       const buf = await file.arrayBuffer();
       const d = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
       return 'sha256:' + Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
     }
-    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    // 降級：全檔 FNV-1a 32-bit 雜湊（不含檔名），附長度
+    const all = new Uint8Array(await file.arrayBuffer());
     let h = 2166136261;
-    for (let i = 0; i < head.length; i++) { h ^= head[i]; h = Math.imul(h, 16777619) >>> 0; }
-    return `weak:${file.name}|${file.size}|${file.lastModified}|${h.toString(16)}`;
+    for (let i = 0; i < all.length; i++) { h ^= all[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return `fnv1a:${all.length}:${h.toString(16).padStart(8, '0')}`;
   }
 
   // 單一 Promise 佇列：所有選圖批次依序處理，避免並發超過 MAX_IMAGES 或重複加入
