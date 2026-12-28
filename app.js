@@ -180,20 +180,52 @@
     });
   }
 
-  async function addFiles(fileList) {
-    const files = Array.from(fileList || []);
-    if (!files.length) return;
-    let failed = 0, skipped = 0;
+  /* 內容指紋：優先 SHA-256；crypto.subtle 不可用時退回 name+size+lastModified+前 64KB 簡易雜湊 */
+  async function fingerprint(file) {
+    if (globalThis.crypto && crypto.subtle && crypto.subtle.digest) {
+      const buf = await file.arrayBuffer();
+      const d = new Uint8Array(await crypto.subtle.digest('SHA-256', buf));
+      return 'sha256:' + Array.from(d, (x) => x.toString(16).padStart(2, '0')).join('');
+    }
+    const head = new Uint8Array(await file.slice(0, 65536).arrayBuffer());
+    let h = 2166136261;
+    for (let i = 0; i < head.length; i++) { h ^= head[i]; h = Math.imul(h, 16777619) >>> 0; }
+    return `weak:${file.name}|${file.size}|${file.lastModified}|${h.toString(16)}`;
+  }
+
+  // 單一 Promise 佇列：所有選圖批次依序處理，避免並發超過 MAX_IMAGES 或重複加入
+  let addQueue = Promise.resolve();
+  function addFiles(fileList) {
+    const files = Array.from(fileList || []); // 入列前複製，input.value 清空後仍有效
+    if (!files.length) return addQueue;
+    const run = () => processFiles(files).catch((e) => {
+      console.error(e);
+      setStatus('加入照片時發生錯誤，請再試一次', true);
+    });
+    addQueue = addQueue.then(run, run);
+    return addQueue;
+  }
+
+  async function processFiles(files) {
+    let failed = 0, skipped = 0, dup = 0;
     for (const f of files) {
       if (state.items.length >= MAX_IMAGES) { skipped++; continue; }
+      let r = null;
       try {
-        const r = await loadImage(f);
+        const fp = await fingerprint(f);
+        if (state.items.some((it) => it.fp === fp)) { dup++; continue; }
+        r = await loadImage(f);
         if (!r.w || !r.h) throw new Error('size');
-        state.items.push({ ...r, masks: [], keep: defaultKeep(r.w, r.h) });
-      } catch (e) { failed++; }
+        // 成功加入才記錄指紋（存於 item.fp，removeItem 時隨項目一併解除）
+        state.items.push({ ...r, fp, masks: [], keep: defaultKeep(r.w, r.h) });
+      } catch (e) {
+        if (r && r.url) URL.revokeObjectURL(r.url);
+        failed++;
+      }
     }
     const msgs = [];
     if (failed) msgs.push(`${failed} 張照片無法讀取（可能是不支援的格式）`);
+    if (dup) msgs.push(`已略過重複照片 ${dup} 張`);
     if (skipped) msgs.push(`最多可放 ${MAX_IMAGES} 張，已略過 ${skipped} 張`);
     setStatus(msgs.join('；'), msgs.length > 0);
     rebuildLists();
